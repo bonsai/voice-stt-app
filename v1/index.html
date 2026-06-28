@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Digit STT v2 - Quiz Game</title>
+  <link rel="stylesheet" href="../css/style.css" />
+</head>
+<body>
+  <div class="game-box">
+    <h1>🔢 数字をしゃべって！ <span style="font-size: 0.5em; color: #888;">v2</span></h1>
+    <p id="status">サーバー接続中...</p>
+    <div id="output">?</div>
+    <div id="confidence-display"></div>
+    <div id="all-scores"></div>
+    <button id="talkBtn" disabled>クリックして話す</button>
+    <p class="hint">0 から 9 の数字を言ってください</p>
+    <p class="hint"><a href="admin.html">管理者ページ</a> | <a href="../index.html">v1 (Pyodide)</a></p>
+  </div>
+
+  <script type="module">
+    const API_BASE = ""; // Same origin
+
+    const statusEl = document.getElementById("status");
+    const outputEl = document.getElementById("output");
+    const confidenceEl = document.getElementById("confidence-display");
+    const scoresEl = document.getElementById("all-scores");
+    const talkBtn = document.getElementById("talkBtn");
+
+    /**
+     * Check server health and templates
+     */
+    async function checkServer() {
+      try {
+        const response = await fetch(`${API_BASE}/api/health`);
+        const data = await response.json();
+        
+        if (data.status === "healthy") {
+          const templatesResponse = await fetch(`${API_BASE}/api/templates`);
+          const templates = await templatesResponse.json();
+          
+          const hasData = Object.values(templates).some(v => v && v.length > 0);
+          if (!hasData) {
+            statusEl.innerHTML = "⚠️ 数字データが未登録です。<br><a href='admin.html'>管理者ページ</a>で登録してください";
+          } else {
+            statusEl.innerText = "準備完了。0 から 9 の数字をどうぞ。";
+          }
+          talkBtn.disabled = false;
+        }
+      } catch (error) {
+        console.error("Server check error:", error);
+        statusEl.innerText = "❌ サーバーに接続できません";
+      }
+    }
+
+    /**
+     * Record audio from microphone
+     */
+    async function recordAudio(duration = 2500) {
+      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            sampleRate: 44100
+          }
+        });
+
+        const source = audioContext.createMediaStreamSource(stream);
+        const processor = audioContext.createScriptProcessor(4096, 1, 1);
+        let samples = [];
+
+        return new Promise((resolve) => {
+          processor.onaudioprocess = (e) => {
+            const inputData = e.inputBuffer.getChannelData(0);
+            samples.push(...inputData);
+          };
+
+          source.connect(processor);
+          processor.connect(audioContext.destination);
+
+          setTimeout(() => {
+            stream.getTracks().forEach((track) => track.stop());
+            processor.disconnect();
+            resolve(new Float32Array(samples));
+          }, duration);
+        });
+      } catch (error) {
+        console.error("Audio recording error:", error);
+        throw new Error("マイクへのアクセスに失敗しました");
+      }
+    }
+
+    /**
+     * Handle talk button click
+     */
+    async function handleTalk() {
+      if (talkBtn.disabled) return;
+
+      talkBtn.disabled = true;
+      talkBtn.classList.add("mic-active");
+      outputEl.innerText = "👂";
+      confidenceEl.innerText = "";
+      scoresEl.innerText = "";
+      statusEl.innerText = "録音中...";
+
+      try {
+        // Record audio (2.5 seconds)
+        const audio = await recordAudio(2500);
+
+        statusEl.innerText = "認識中...";
+
+        // Convert Float32Array to Blob and send to server
+        const blob = new Blob([audio], { type: "application/octet-stream" });
+        const formData = new FormData();
+        formData.append("file", blob, "audio.raw");
+
+        const response = await fetch(`${API_BASE}/api/recognize`, {
+          method: "POST",
+          body: formData
+        });
+
+        const result = await response.json();
+
+        if (result.digit !== null) {
+          outputEl.innerText = result.digit;
+          confidenceEl.innerText = `信頼度：${(result.confidence * 100).toFixed(1)}%`;
+          statusEl.innerText = "認識完了！";
+        } else {
+          outputEl.innerText = "❓";
+          confidenceEl.innerText = `信頼度：${(result.confidence * 100).toFixed(1)}% (閾値未満)`;
+          statusEl.innerText = "もう一度はっきり言ってください";
+        }
+
+        // Show all scores
+        if (result.allScores) {
+          const scoresText = Object.entries(result.allScores)
+            .map(([digit, score]) => `${digit}: ${(score * 100).toFixed(0)}%`)
+            .join(" | ");
+          scoresEl.innerText = scoresText;
+        }
+
+        console.log("Recognition result:", result);
+      } catch (error) {
+        console.error("Recognition error:", error);
+        statusEl.innerText = "エラー：" + error.message;
+        outputEl.innerText = "❌";
+      } finally {
+        talkBtn.classList.remove("mic-active");
+        talkBtn.disabled = false;
+      }
+    }
+
+    // Event listeners
+    talkBtn.addEventListener("click", handleTalk);
+
+    // Initialize on load
+    checkServer();
+  </script>
+</body>
+</html>

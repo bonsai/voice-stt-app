@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voice Digit Recognition - Demo</title>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <div class="game-box">
+    <h1>🔢 数字認識 (デモ版)</h1>
+    <p class="ver-badge">v1.1.0</p>
+    <p id="status">システムロード中...</p>
+    <div id="output">?</div>
+    <div id="confidence-display"></div>
+    <button id="talkBtn" disabled>クリックして話す</button>
+    <p class="hint">0 から 9 の数字を言ってください</p>
+    <div class="nav-links" style="margin-top: 20px;">
+      <a href="/" style="color: #4facfe;">メニューへ</a> | 
+      <a href="/ja-stt" style="color: #4facfe;">日本語 STT</a> | 
+      <a href="/speaker" style="color: #4facfe;">話者識別</a> | 
+      <a href="/admin" style="color: #4facfe;">管理画面</a>
+    </div>
+  </div>
+
+  <script type="module">
+    import { recordAudio } from "/static/js/recorder.js";
+
+    const statusEl = document.getElementById("status");
+    const outputEl = document.getElementById("output");
+    const confidenceEl = document.getElementById("confidence-display");
+    const talkBtn = document.getElementById("talkBtn");
+
+    /**
+     * Initialize the application
+     */
+    async function init() {
+      try {
+        // Check health/templates from server
+        const resp = await fetch("/api/health");
+        const data = await resp.json();
+        
+        if (data.templates_registered === 0) {
+          statusEl.innerHTML =
+            "⚠️ 数字データが未登録です。<br><a href='/admin'>管理者ページ</a>で登録してください";
+        } else {
+          statusEl.innerText = "準備完了。0 から 9 の数字をどうぞ。";
+        }
+
+        talkBtn.disabled = false;
+      } catch (error) {
+        console.error("Initialization error:", error);
+        statusEl.innerText = "エラー：サーバーに接続できません";
+      }
+    }
+
+    /**
+     * Handle talk button click
+     */
+    async function handleTalk() {
+      if (talkBtn.disabled) return;
+
+      talkBtn.disabled = true;
+      talkBtn.classList.add("mic-active");
+      outputEl.innerText = "👂";
+      confidenceEl.innerText = "";
+      statusEl.innerText = "録音中...";
+
+      try {
+        // Record audio
+        const audioData = await recordAudio(2000);
+
+        statusEl.innerText = "認識中...";
+
+        // Send to Python backend
+        const formData = new FormData();
+        const blob = new Blob([audioData.buffer], { type: "application/octet-stream" });
+        formData.append("file", blob);
+
+        const response = await fetch("/api/stt/recognize", {
+          method: "POST",
+          body: formData
+        });
+
+        const result = await response.json();
+
+        if (result.digit !== null) {
+          outputEl.innerText = result.digit;
+          confidenceEl.innerText = `信頼度：${(result.confidence * 100).toFixed(1)}%`;
+          statusEl.innerText = "認識完了！";
+        } else {
+          outputEl.innerText = "❓";
+          confidenceEl.innerText = `信頼度：${(result.confidence * 100).toFixed(1)}% (閾値未満)`;
+          statusEl.innerText = "もう一度はっきり言ってください";
+        }
+
+        console.log("Recognition result:", result);
+      } catch (error) {
+        console.error("Recognition error:", error);
+        statusEl.innerText = "エラー：" + error.message;
+        outputEl.innerText = "❌";
+      } finally {
+        talkBtn.classList.remove("mic-active");
+        talkBtn.disabled = false;
+      }
+    }
+
+    // Event listeners
+    talkBtn.addEventListener("click", handleTalk);
+
+    // Initialize on load
+    init();
+  </script>
+</body>
+</html>

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>話者識別 (Speaker ID) - Voice App</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <style>
+    .speaker-list {
+      margin-top: 20px;
+      text-align: left;
+      max-width: 400px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .speaker-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px;
+      background: rgba(255, 255, 255, 0.05);
+      margin-bottom: 5px;
+      border-radius: 5px;
+    }
+    .btn-delete {
+      background: #ff4444;
+      color: white;
+      border: none;
+      padding: 5px 10px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .register-section {
+      margin-top: 30px;
+      padding: 20px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    input[type="text"] {
+      padding: 10px;
+      border-radius: 5px;
+      border: 1px solid #444;
+      background: #222;
+      color: white;
+      width: 200px;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-box">
+    <h1>👤 話者識別 (Speaker ID)</h1>
+    <p class="ver-badge">v1.2.0</p>
+    <p id="status">準備中...</p>
+
+    <div id="output">?</div>
+    <div id="confidence-display"></div>
+
+    <button id="identifyBtn">だれか当てる</button>
+
+    <div class="register-section">
+      <h3>話者の新規登録</h3>
+      <input type="text" id="speakerName" placeholder="名前を入力" />
+      <button id="registerBtn">自分の声を登録 (3回録音)</button>
+    </div>
+
+    <div class="speaker-list">
+      <h3>登録済み話者</h3>
+      <div id="speakersContainer"></div>
+    </div>
+
+    <div class="nav-links" style="margin-top: 20px;">
+      <a href="/" style="color: #4facfe;">メニューへ</a> | 
+      <a href="/num-stt" style="color: #4facfe;">数字認識</a> | 
+      <a href="/ja-stt" style="color: #4facfe;">日本語 STT</a> |
+      <a href="/admin" style="color: #4facfe;">管理画面</a>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script type="module">
+    import { recordAudio, hasVoiceActivity } from "/static/js/recorder.js";
+
+    const statusEl = document.getElementById("status");
+    const outputEl = document.getElementById("output");
+    const confidenceEl = document.getElementById("confidence-display");
+    const identifyBtn = document.getElementById("identifyBtn");
+    const registerBtn = document.getElementById("registerBtn");
+    const speakerNameInput = document.getElementById("speakerName");
+    const speakersContainer = document.getElementById("speakersContainer");
+    const toast = document.getElementById("toast");
+
+    async function init() {
+      try {
+        await refreshSpeakerList();
+        statusEl.innerText = "準備完了。声を聴かせてください。";
+      } catch (e) {
+        statusEl.innerText = "エラー：サーバーに接続できません";
+      }
+    }
+
+    async function refreshSpeakerList() {
+      const resp = await fetch("/api/speaker/list");
+      const speakers = await resp.json();
+      speakersContainer.innerHTML = speakers.map(name => `
+        <div class="speaker-item">
+          <span>${name}</span>
+          <button class="btn-delete" onclick="window.deleteSpeaker('${name}')">削除</button>
+        </div>
+      `).join("");
+    }
+
+    async function handleIdentify() {
+      identifyBtn.disabled = true;
+      statusEl.innerText = "録音中...";
+      outputEl.innerText = "👂";
+
+      try {
+        const audioData = await recordAudio(2500);
+        statusEl.innerText = "解析中...";
+
+        const formData = new FormData();
+        const blob = new Blob([audioData.buffer], { type: "application/octet-stream" });
+        formData.append("file", blob);
+
+        const resp = await fetch("/api/speaker/identify", {
+          method: "POST",
+          body: formData
+        });
+        const result = await resp.json();
+
+        outputEl.innerText = result.speaker;
+        confidenceEl.innerText = `信頼度：${(result.confidence * 100).toFixed(1)}%`;
+        statusEl.innerText = result.speaker === "Unknown" ? "だれかわかりませんでした" : "あなたですね！";
+
+      } catch (e) {
+        statusEl.innerText = "エラー：" + e.message;
+      } finally {
+        identifyBtn.disabled = false;
+      }
+    }
+
+    async function handleRegister() {
+      const name = speakerNameInput.value.trim();
+      if (!name) {
+        showToast("名前を入力してください");
+        return;
+      }
+
+      registerBtn.disabled = true;
+      const audioSamples = [];
+
+      try {
+        for (let i = 1; i <= 3; i++) {
+          statusEl.innerText = `${name}さんの声を録音中... (${i}/3)`;
+          await sleep(1000);
+          const audio = await recordAudio(2500);
+          if (!hasVoiceActivity(audio)) {
+            showToast("声が聞こえませんでした。もう一度。");
+            i--;
+            continue;
+          }
+          audioSamples.push(audio);
+          showToast(`${i}回目完了`);
+        }
+
+        statusEl.innerText = "登録中...";
+        const formData = new FormData();
+        audioSamples.forEach(audio => {
+          const blob = new Blob([audio.buffer], { type: "application/octet-stream" });
+          formData.append("files", blob);
+        });
+
+        const resp = await fetch(`/api/speaker/register/${encodeURIComponent(name)}`, {
+          method: "POST",
+          body: formData
+        });
+        
+        if (resp.ok) {
+          showToast(`✅ ${name}さんを登録しました`);
+          speakerNameInput.value = "";
+          await refreshSpeakerList();
+        }
+      } catch (e) {
+        showToast("❌ 登録失敗: " + e.message);
+      } finally {
+        registerBtn.disabled = false;
+        statusEl.innerText = "準備完了";
+      }
+    }
+
+    window.deleteSpeaker = async (name) => {
+      if (!confirm(`${name}さんを削除しますか？`)) return;
+      await fetch(`/api/speaker/${encodeURIComponent(name)}`, { method: "DELETE" });
+      await refreshSpeakerList();
+    };
+
+    function showToast(msg) {
+      toast.innerText = msg;
+      toast.classList.add("show");
+      setTimeout(() => toast.classList.remove("show"), 3000);
+    }
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    identifyBtn.addEventListener("click", handleIdentify);
+    registerBtn.addEventListener("click", handleRegister);
+
+    init();
+  </script>
+</body>
+</html>

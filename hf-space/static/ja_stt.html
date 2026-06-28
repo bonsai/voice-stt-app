@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>日本語音声認識 (ja-STT) - Voice App</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <style>
+    #text-output {
+      min-height: 100px;
+      padding: 15px;
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 10px;
+      margin: 20px 0;
+      font-size: 1.2rem;
+      line-height: 1.5;
+      color: #fff;
+    }
+    .mic-active {
+      background: #ff4444 !important;
+      box-shadow: 0 0 20px rgba(255, 68, 68, 0.5);
+    }
+  </style>
+</head>
+<body>
+  <div class="game-box">
+    <h1>🇯🇵 日本語音声認識</h1>
+    <p class="ver-badge">v1.3.0</p>
+    <p id="status">準備完了。ボタンを押して話してください。</p>
+
+    <div id="text-output">ここに話した内容が表示されます...</div>
+
+    <button id="talkBtn">クリックして話す</button>
+
+    <div class="nav-links" style="margin-top: 30px;">
+      <a href="/" style="color: #4facfe;">メニューへ</a> | 
+      <a href="/num-stt" style="color: #4facfe;">数字認識</a> | 
+      <a href="/speaker" style="color: #4facfe;">話者識別</a> |
+      <a href="/admin" style="color: #4facfe;">管理画面</a>
+    </div>
+  </div>
+
+  <script type="module">
+    import { recordAudio } from "/static/js/recorder.js";
+
+    const statusEl = document.getElementById("status");
+    const outputEl = document.getElementById("text-output");
+    const talkBtn = document.getElementById("talkBtn");
+
+    async function handleTalk() {
+      if (talkBtn.disabled) return;
+
+      talkBtn.disabled = true;
+      talkBtn.classList.add("mic-active");
+      outputEl.innerText = "聴いています...";
+      statusEl.innerText = "録音中...";
+
+      try {
+        const audioData = await recordAudio(4000); // 4 seconds for ja-STT
+        statusEl.innerText = "解析中...";
+
+        const formData = new FormData();
+        const blob = new Blob([audioData.buffer], { type: "application/octet-stream" });
+        formData.append("file", blob);
+
+        const resp = await fetch("/api/ja-stt/recognize", {
+          method: "POST",
+          body: formData
+        });
+        const result = await resp.json();
+
+        if (result.status === "ok") {
+          outputEl.innerText = result.text;
+          statusEl.innerText = "認識完了！";
+        } else {
+          outputEl.innerText = "？";
+          statusEl.innerText = "エラー: " + (result.message || "認識できませんでした");
+        }
+
+      } catch (e) {
+        console.error(e);
+        statusEl.innerText = "エラー：" + e.message;
+      } finally {
+        talkBtn.classList.remove("mic-active");
+        talkBtn.disabled = false;
+      }
+    }
+
+    talkBtn.addEventListener("click", handleTalk);
+  </script>
+</body>
+</html>
